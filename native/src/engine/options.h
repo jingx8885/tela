@@ -66,6 +66,7 @@ struct Options {
   bool has_explicit_megapixels = false;
   bool has_explicit_vram_budget = false;
   bool has_explicit_preload_codecs = false;
+  bool has_explicit_remake = false;
   gpu::Overrides overrides;
   plan::Settings attention;
   PackSettings pack;
