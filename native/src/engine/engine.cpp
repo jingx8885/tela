@@ -176,20 +176,13 @@ Options resolved(Options options) {
   }
   for (lora::File& file : options.loras) file.path = resolve(file.path, options.models, "loras");
   if (!options.codec_opsd.lora.empty()) options.codec_opsd.lora = resolve(options.codec_opsd.lora, options.models, "loras");
-  const std::string ckpt_low = parse::ascii_lower(options.checkpoint.filename().string());
-  const bool ckpt_is_remake =
-      ckpt_low.find("viggle") != std::string::npos && ckpt_low.find("remake") != std::string::npos;
   if (!options.has_explicit_remake) {
-    options.pack.is_remake = ckpt_is_remake || !options.pack.remake_pins.empty();
+    const std::string ckpt_low = parse::ascii_lower(options.checkpoint.filename().string());
+    options.pack.is_remake = is_remake_checkpoint(ckpt_low) || !options.pack.remake_pins.empty();
   }
   if (options.pack.is_remake) {
-    if (!options.has_explicit_sampler) {
-      options.pack.sampler = model::Sampler::euler;
-      options.sampler_name = "euler";
-    }
-    if (!options.has_explicit_cfg) {
-      options.cfg_scale = 1.0f;
-    }
+    if (!options.has_explicit_sampler) options.pack.sampler = model::Sampler::euler, options.sampler_name = "euler";
+    if (!options.has_explicit_cfg) options.cfg_scale = 1.0f;
   }
   if (options.pack.knots.empty()) {
     if (options.pack.sampler == model::Sampler::piflow) {

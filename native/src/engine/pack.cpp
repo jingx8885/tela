@@ -305,78 +305,59 @@ struct PackedSequence {
   std::vector<float> cond_video;
 };
 
-PackedSequence pack_remake_sequence(const SequenceSlice& s) {
-  const int text_rows = int(s.prompt_tags.size());
-  Sequence seq;
-  seq.text(text_rows);
-  const double guide_cursor = double(text_rows);
-  const double sheets_cursor = guide_cursor + (s.has_guide ? time_span(s.guide_t) : 0.0);
-  const double target_cursor = sheets_cursor + double(s.sheets.size()) + s.rope_shift;
-
-  for (const PackedKeyframe& kf : s.keyframes)
-    seq.video(Kind::cond, kf.t, s.target, target_cursor + frame_rescale * double(kf.frame_index));
-  if (s.has_guide)
-    seq.video_sparse(Kind::ref_img, s.guide_t, s.guide, guide_cursor, s.guide_keep, false);
-  double sh_cursor = sheets_cursor;
-  for (const Sheet& sh : s.sheets) {
-    seq.video_sparse(Kind::ref_img, 1, frame_of(sh.h, sh.w), sh_cursor, sh.keep);
-    sh_cursor += 1.0;
-  }
-  if (s.audio_t > 0)
-    seq.audio(Kind::audio, s.audio_t, target_cursor, s.target.col_at.front(), s.target.col_at.back());
-  seq.video(Kind::video, s.video_t, s.target, target_cursor);
-
-  PackedSequence out;
-  out.layout = layout::regroup(seq.segments, seq.positions, s.prompt_tags);
-  for (const PackedKeyframe& kf : s.keyframes)
-    out.cond_video.insert(out.cond_video.end(), kf.rows.begin(), kf.rows.end());
-  if (s.has_guide) append_filtered(out.cond_video, s.guide_rows, s.guide_keep);
-  for (std::size_t si = 0; si < s.sheets.size(); ++si)
-    append_filtered(out.cond_video, s.sheet_rows[si], s.sheets[si].keep);
-  return out;
-}
-
 PackedSequence pack_sequence(const SequenceSlice& s) {
-  if (s.is_remake) return pack_remake_sequence(s);
   const int text_rows = int(s.prompt_tags.size());
   Sequence seq;
-  double cursor = double(text_rows);
   seq.text(text_rows);
-  const double ref_cursor = cursor + double(s.sheets.size()) + s.rope_shift;
+  const double guide_span = s.has_guide ? time_span(s.guide_t) : 0.0;
+  const double sheets_cursor = double(text_rows) + (s.is_remake ? guide_span : 0.0);
+  const double ref_cursor = s.is_remake ? double(text_rows) : (double(text_rows) + double(s.sheets.size()) + s.rope_shift);
   const double target_cursor =
-      ref_cursor + std::max(s.has_ref_audio ? double(s.ref_audio_t) : 0.0, s.has_guide ? time_span(s.guide_t) : 0.0);
-  const bool has_pcrg_keep = s.has_guide && s.pcrg_active && count_kept(s.pcrg_keep) > 0;
-  const bool has_pcrg_cache = s.has_guide && s.pcrg_active && count_kept(s.pcrg_cache) > 0;
-
-  const auto guide_tail = [&]() -> std::span<const std::uint8_t> {
-    if (!s.has_guide) return {};
-    if (s.pcrg_active) return has_pcrg_cache ? s.pcrg_cache : std::span<const std::uint8_t>{};
-    return s.guide_keep;
-  }();
-  const bool emit_guide_tail = s.has_guide && (!s.pcrg_active || has_pcrg_cache);
+      s.is_remake ? (sheets_cursor + double(s.sheets.size()) + s.rope_shift)
+                  : (ref_cursor + std::max(s.has_ref_audio ? double(s.ref_audio_t) : 0.0, guide_span));
+  const bool has_pcrg_keep = !s.is_remake && s.has_guide && s.pcrg_active && count_kept(s.pcrg_keep) > 0;
+  const bool has_pcrg_cache = !s.is_remake && s.has_guide && s.pcrg_active && count_kept(s.pcrg_cache) > 0;
+  const std::span<const std::uint8_t> guide_tail =
+      !s.has_guide ? std::span<const std::uint8_t>{}
+                   : ((!s.is_remake && s.pcrg_active) ? (has_pcrg_cache ? s.pcrg_cache : std::span<const std::uint8_t>{})
+                                                      : s.guide_keep);
+  const bool emit_guide_tail = s.has_guide && (s.is_remake || !s.pcrg_active || has_pcrg_cache);
 
   for (const PackedKeyframe& kf : s.keyframes)
     seq.video(Kind::cond, kf.t, s.target, target_cursor + frame_rescale * double(kf.frame_index));
   if (has_pcrg_keep) seq.video_sparse(Kind::cond, s.guide_t, s.guide, ref_cursor, s.pcrg_keep, false);
-  for (const Sheet& sh : s.sheets) {
-    seq.video_sparse(Kind::ref_img, 1, frame_of(sh.h, sh.w), cursor, sh.keep);
-    cursor += 1.0;
+  auto emit_sheets = [&] {
+    double c = sheets_cursor;
+    for (const Sheet& sh : s.sheets) {
+      seq.video_sparse(Kind::ref_img, 1, frame_of(sh.h, sh.w), c, sh.keep);
+      c += 1.0;
+    }
+  };
+  auto emit_guide = [&] {
+    if (emit_guide_tail)
+      seq.video_sparse(Kind::ref_img, s.guide_t, s.guide, ref_cursor, guide_tail, !s.is_remake && s.pcrg_active);
+  };
+  if (s.is_remake) {
+    emit_guide();
+    emit_sheets();
+  } else {
+    emit_sheets();
+    if (s.has_ref_audio && s.ref_audio_t > 0) {
+      const Frame& audio_ref_frame = s.has_guide ? s.guide : s.target;
+      seq.audio(Kind::ref_audio, s.ref_audio_t, ref_cursor, audio_ref_frame.col_at.front(), audio_ref_frame.col_at.back());
+    }
+    emit_guide();
   }
-  if (s.has_ref_audio && s.ref_audio_t > 0) {
-    const Frame& audio_ref_frame = s.has_guide ? s.guide : s.target;
-    seq.audio(Kind::ref_audio, s.ref_audio_t, ref_cursor, audio_ref_frame.col_at.front(), audio_ref_frame.col_at.back());
-  }
-  if (emit_guide_tail) seq.video_sparse(Kind::ref_img, s.guide_t, s.guide, ref_cursor, guide_tail, s.pcrg_active);
   if (s.audio_t > 0) seq.audio(Kind::audio, s.audio_t, target_cursor, s.target.col_at.front(), s.target.col_at.back());
   seq.video(Kind::video, s.video_t, s.target, target_cursor);
 
-  PackedSequence out;
-  out.layout = layout::regroup(seq.segments, seq.positions, s.prompt_tags);
+  PackedSequence out{layout::regroup(seq.segments, seq.positions, s.prompt_tags), {}};
   for (const PackedKeyframe& kf : s.keyframes)
     out.cond_video.insert(out.cond_video.end(), kf.rows.begin(), kf.rows.end());
   if (has_pcrg_keep) append_filtered(out.cond_video, s.guide_rows, s.pcrg_keep);
+  if (s.is_remake && emit_guide_tail) append_filtered(out.cond_video, s.guide_rows, guide_tail);
   for (std::size_t si = 0; si < s.sheets.size(); ++si) append_filtered(out.cond_video, s.sheet_rows[si], s.sheets[si].keep);
-  if (emit_guide_tail) append_filtered(out.cond_video, s.guide_rows, guide_tail);
+  if (!s.is_remake && emit_guide_tail) append_filtered(out.cond_video, s.guide_rows, guide_tail);
   return out;
 }
 

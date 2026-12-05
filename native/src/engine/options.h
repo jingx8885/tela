@@ -73,6 +73,15 @@ struct Options {
   CodecOpsdSettings codec_opsd;
 };
 
+inline bool is_remake_checkpoint(std::string_view low_name) noexcept {
+  return low_name.find("viggle") != std::string_view::npos && low_name.find("remake") != std::string_view::npos;
+}
+
+inline bool is_h3_family_checkpoint(std::string_view low_name) noexcept {
+  return (low_name.find("minimax") != std::string_view::npos && low_name.find("h3") != std::string_view::npos) ||
+         is_remake_checkpoint(low_name);
+}
+
 std::filesystem::path find_default_preset(const std::filesystem::path& exe_dir = {});
 
 std::filesystem::path find_default_checkpoint(const std::filesystem::path& models_dir, bool prefer_nvfp4 = false);

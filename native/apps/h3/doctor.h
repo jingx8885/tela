@@ -138,10 +138,7 @@ inline DoctorReport collect_doctor_report(int device = 0, const std::filesystem:
     scan_dir(r.models_dir / "diffusion_models",
              [](const fs::path& p, std::uint64_t sz) -> std::optional<DoctorFileEntry> {
                const std::string name = p.filename().string(), low = parse::ascii_lower(name);
-               if (!low.ends_with(".safetensors")) return std::nullopt;
-               const bool is_h3 = (low.find("minimax") != std::string::npos && low.find("h3") != std::string::npos);
-               const bool is_remake = (low.find("viggle") != std::string::npos && low.find("remake") != std::string::npos);
-               if (!is_h3 && !is_remake) return std::nullopt;
+               if (!low.ends_with(".safetensors") || !engine::is_h3_family_checkpoint(low)) return std::nullopt;
                return DoctorFileEntry{name, checkpoint_tag(name), sz};
              },
              r.checkpoints);

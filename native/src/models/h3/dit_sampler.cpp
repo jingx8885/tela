@@ -709,19 +709,16 @@ void run_denoise_loop(Model& model, const Request& request, const RenderExtra& e
 
   auto run_one_step = [&](int step, bool skip) {
     if (step > 0 && request.use_no_kf_layout(request.sigmas[step]) != request.use_no_kf_layout(request.sigmas[step - 1])) {
-      if (has_cfg && cfg.req.layout_no_kf.rows > 0) {
-        const layout::Layout& u_cur = cfg.req.active_layout(request.sigmas[step]);
-        detail::upload(b.positions, u_cur.positions, stream);
-        embed::build_rope(b.positions, u_cur.rows, model.weights.inv_freq, cfg.rope, stream);
-        plan::release_caches(cfg.plan);
-        plan::begin(attention, u_cur, heads, cfg.plan, cfg.plan_state, stream);
-      }
-      const layout::Layout& cur_layout = request.active_layout(request.sigmas[step]);
-      detail::upload(b.positions, cur_layout.positions, stream);
-      embed::build_rope(b.positions, cur_layout.rows, model.weights.inv_freq, b.rope, stream);
+      auto rebind_layout = [&](const layout::Layout& lay, __nv_bfloat16* rope, plan::Resources& res, void* state) {
+        detail::upload(b.positions, lay.positions, stream);
+        embed::build_rope(b.positions, lay.rows, model.weights.inv_freq, rope, stream);
+        plan::release_caches(res);
+        plan::begin(attention, lay, heads, res, state, stream);
+      };
+      if (has_cfg && cfg.req.layout_no_kf.rows > 0)
+        rebind_layout(cfg.req.active_layout(request.sigmas[step]), cfg.rope, cfg.plan, cfg.plan_state);
+      rebind_layout(request.active_layout(request.sigmas[step]), b.rope, model.plan, b.plan_state);
       b.qkv_stats_valid.fill(false);
-      plan::release_caches(model.plan);
-      plan::begin(attention, cur_layout, heads, model.plan, b.plan_state, stream);
     }
     if (skip) {
       cache.run_cached_step(attention, step_kind, request, b, step, stream);

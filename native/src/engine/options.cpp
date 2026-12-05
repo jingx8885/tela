@@ -453,10 +453,7 @@ std::filesystem::path find_default_checkpoint(const std::filesystem::path& model
     std::error_code f_ec;
     if (!fs::is_regular_file(entry.path(), f_ec)) continue;
     const std::string name = ascii_lower(entry.path().filename().string());
-    if (!name.ends_with(".safetensors")) continue;
-    const bool is_h3 = (name.find("minimax") != std::string::npos && name.find("h3") != std::string::npos);
-    const bool is_remake = (name.find("viggle") != std::string::npos && name.find("remake") != std::string::npos);
-    if (!is_h3 && !is_remake) continue;
+    if (!name.ends_with(".safetensors") || !is_h3_family_checkpoint(name)) continue;
     if (name.find("nvfp4") != std::string::npos) {
       if (prefer_nvfp4) nvfp4.push_back(entry.path());
     } else if (name.find("w4a4") != std::string::npos || name.find("int4") != std::string::npos) {

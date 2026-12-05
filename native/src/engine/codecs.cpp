@@ -23,7 +23,6 @@
 #include <span>
 #include <stdexcept>
 #include <string>
-#include <thread>
 #include <vector>
 
 namespace h3::engine {
@@ -99,27 +98,6 @@ void drain_future(std::optional<std::future<T>>& fut) {
   if (!fut) return;
   try { fut->wait(); } catch (...) {}
   fut.reset();
-}
-
-std::vector<std::uint8_t> fit_remake_guide(const std::uint8_t* src, int frames, int sw, int sh, int dw, int dh) {
-  const std::size_t dst_frame = std::size_t(dh) * dw * 3;
-  if (sw == dw && sh == dh) {
-    return std::vector<std::uint8_t>(src, src + std::size_t(frames) * dst_frame);
-  }
-  const std::size_t src_frame = std::size_t(sh) * sw * 3;
-  std::vector<std::uint8_t> out(std::size_t(frames) * dst_frame);
-  const int threads = std::clamp(int(std::thread::hardware_concurrency()), 1, std::min(8, std::max(1, frames)));
-  std::vector<std::jthread> pool;
-  pool.reserve(threads);
-  for (int t = 0; t < threads; ++t) {
-    pool.emplace_back([=, &out] {
-      for (int f = t; f < frames; f += threads) {
-        const std::vector<std::uint8_t> frame = vae::fit_cover(src + std::size_t(f) * src_frame, sw, sh, dw, dh);
-        std::memcpy(out.data() + std::size_t(f) * dst_frame, frame.data(), dst_frame);
-      }
-    });
-  }
-  return out;
 }
 
 }
@@ -419,9 +397,8 @@ void Codecs::start_prep(const h3_inputs& in, const Geometry& g, bool need_guide,
   clear_prep();
   if (need_guide && in.guide && g.guide_frames > 0) {
     impl_->prep_guide_rgb = std::async(std::launch::async, [=, guide = in.guide] {
-      if (g.is_remake) {
-        return fit_remake_guide(guide, g.guide_frames, in.guide_width, in.guide_height, g.guide_width, g.guide_height);
-      }
+      if (g.is_remake)
+        return vae::fit_guide_cover(guide, g.guide_frames, in.guide_width, in.guide_height, g.guide_width, g.guide_height);
       return vae::fit_guide(guide, g.guide_frames, in.guide_width, in.guide_height,
                             g.guide_feed_width, g.guide_feed_height, g.guide_width, g.guide_height);
     });
@@ -691,9 +668,8 @@ Guide Codecs::encode_guide(const h3_inputs& in, const Geometry& g, Arena& arena,
     return Guide{};
   }
   const std::vector<std::uint8_t> rgb = await_or_run(impl_->prep_guide_rgb, [&] {
-    if (g.is_remake) {
-      return fit_remake_guide(in.guide, g.guide_frames, in.guide_width, in.guide_height, g.guide_width, g.guide_height);
-    }
+    if (g.is_remake)
+      return vae::fit_guide_cover(in.guide, g.guide_frames, in.guide_width, in.guide_height, g.guide_width, g.guide_height);
     return vae::fit_guide(in.guide, g.guide_frames, in.guide_width, in.guide_height, g.guide_feed_width,
                           g.guide_feed_height, g.guide_width, g.guide_height);
   });
@@ -720,33 +696,17 @@ Sound Codecs::encode_sound(const h3_inputs& in, const Geometry& g, Arena& arena,
     } else {
       impl_->prep_sound_wave.reset();
     }
-    const int n_target = int(std::nearbyint(double(g.frames + 1) / 24.0 * audio_vae::sample_rate));
-    const int n_padded = g.sound_samples;
-    const int total_steps = n_padded / audio_vae::step_samples;
-    audio_vae::Wave padded;
-    padded.count = n_padded;
-    padded.samples.assign(std::size_t(audio_vae::streams) * n_padded, 0.f);
-    if (raw.count > 0 && int(raw.samples.size()) >= audio_vae::streams * raw.count) {
-      const int copy_n = std::min({raw.count, n_target, n_padded});
-      for (int s = 0; s < audio_vae::streams; ++s) {
-        std::memcpy(padded.samples.data() + std::size_t(s) * n_padded,
-                    raw.samples.data() + std::size_t(s) * raw.count,
-                    std::size_t(copy_n) * sizeof(float));
-      }
-    }
+    const int total_steps = g.sound_samples / audio_vae::step_samples;
     impl_->release_text_scratch();
     audio_vae::HostModel& aud = impl_->ensure_audio();
-    const audio_vae::Crop full_crop{0, total_steps};
-    ensure_arena(arena, audio_vae::scratch_bytes(aud, full_crop.steps));
-    std::vector<float> full = audio_vae::encode(aud, padded, full_crop, arena.at(0), stream);
+    ensure_arena(arena, audio_vae::scratch_bytes(aud, total_steps));
+    std::vector<float> full = audio_vae::encode(aud, raw, {0, total_steps}, arena.at(0), stream);
     impl_->release_transient_audio();
     if (total_steps != g.audio_t) {
       std::vector<float> sliced(std::size_t(audio_vae::channels) * audio_vae::streams * g.audio_t, 0.f);
       const int keep_steps = std::min(total_steps, g.audio_t);
-      for (int c = 0; c < audio_vae::channels * audio_vae::streams; ++c) {
-        std::copy_n(full.data() + std::size_t(c) * total_steps, keep_steps,
-                    sliced.data() + std::size_t(c) * g.audio_t);
-      }
+      for (int c = 0; c < audio_vae::channels * audio_vae::streams; ++c)
+        std::copy_n(full.data() + std::size_t(c) * total_steps, keep_steps, sliced.data() + std::size_t(c) * g.audio_t);
       full = std::move(sliced);
     }
     return Sound{{}, std::move(full), 0, g.audio_t};

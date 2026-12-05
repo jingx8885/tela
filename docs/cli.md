@@ -284,7 +284,7 @@ tela render --window-frames 141 --window-overlap 39 --window-blend auto --window
 # 10. Viggle Remake 6-Step Character Swap (text-only Qwen3-VL conditioning; auto-enabled on *viggle*remake* checkpoints)
 # Pass --pins "" for character turnaround sheets, or --pins 0 (with --keyframe-until 0.9) for painted keyframes.
 tela render \
-  --checkpoint viggle-remake-swap-int4.safetensors --quant dit=w4a8 --quant vae-video-dec=int8 \
+  --checkpoint viggle-remake-swap-int4.safetensors --quant dit=w4a8 --quant vae-video-dec=int8 --spark on \
   --ref guide.mp4 --ref sheet_3view.png --ref sheet_front.png \
   --pins "" --short-edge 480 --frames 90 --seed 104 \
   --prompt @remake_prompt.txt -o remake_swap.mp4

@@ -106,7 +106,7 @@ class Reader {
   Safetensors tensors_;
 };
 
-std::vector<layout::Segment> read_segments_named(const Reader& in, const char* name) {
+std::vector<layout::Segment> read_segments(const Reader& in, const char* name = "segments") {
   const auto table = in.take<std::int32_t>(name, Dtype::i32, {any, 6});
   if (table.empty()) in.fail(name, "is empty");
   std::vector<layout::Segment> segments;
@@ -116,8 +116,6 @@ std::vector<layout::Segment> read_segments_named(const Reader& in, const char* n
   }
   return segments;
 }
-
-std::vector<layout::Segment> read_segments(const Reader& in) { return read_segments_named(in, "segments"); }
 
 std::vector<std::vector<float>> read_step_noise(const Reader& in, const char* name, const Shape& latent) {
   Shape expected = latent;
@@ -187,7 +185,7 @@ model::Request read_request(const std::filesystem::path& file) {
   if (in.has("keyframe_until") && in.has("segments_no_kf") && in.has("positions_no_kf")) {
     r.keyframe_until = in.scalar<float>("keyframe_until", Dtype::f32);
     r.cond_video_no_kf_rows = in.scalar<std::int32_t>("cond_video_no_kf_rows", Dtype::i32);
-    const auto segs_nk = read_segments_named(in, "segments_no_kf");
+    const auto segs_nk = read_segments(in, "segments_no_kf");
     const auto pos_nk = in.take<double>("positions_no_kf", Dtype::f64, {any, 3});
     r.layout_no_kf = layout::regroup(segs_nk, pos_nk, tags);
   }
@@ -198,20 +196,16 @@ model::Request read_request(const std::filesystem::path& file) {
 void write_request(const model::Request& r, const std::filesystem::path& file) {
   check_request(r);
   const std::string_view sampler = parse::name_of(model::sampler_names, r.sampler);
+  auto pack_layout_tensors = [](const layout::Layout& lay, std::vector<std::int32_t>& segs, std::vector<double>& pos) {
+    for (const auto& s : lay.segments) segs.insert(segs.end(), {s.begin, s.end, int(s.kind), s.t, s.h, s.w});
+    pos.resize(lay.positions.size());
+    for (int row = 0; row < lay.rows; ++row)
+      std::copy_n(lay.positions.begin() + std::size_t(lay.engine_row[row]) * 3, 3, pos.begin() + std::size_t(row) * 3);
+  };
   std::vector<std::int32_t> segments, segments_no_kf;
-  for (const auto& s : r.layout.segments) segments.insert(segments.end(), {s.begin, s.end, int(s.kind), s.t, s.h, s.w});
-
-  std::vector<double> positions(r.layout.positions.size()), positions_no_kf;
-  for (int row = 0; row < r.layout.rows; ++row)
-    std::copy_n(r.layout.positions.begin() + std::size_t(r.layout.engine_row[row]) * 3, 3, positions.begin() + std::size_t(row) * 3);
-  if (r.layout_no_kf.rows > 0) {
-    for (const auto& s : r.layout_no_kf.segments)
-      segments_no_kf.insert(segments_no_kf.end(), {s.begin, s.end, int(s.kind), s.t, s.h, s.w});
-    positions_no_kf.resize(r.layout_no_kf.positions.size());
-    for (int row = 0; row < r.layout_no_kf.rows; ++row)
-      std::copy_n(r.layout_no_kf.positions.begin() + std::size_t(r.layout_no_kf.engine_row[row]) * 3, 3,
-                  positions_no_kf.begin() + std::size_t(row) * 3);
-  }
+  std::vector<double> positions, positions_no_kf;
+  pack_layout_tensors(r.layout, segments, positions);
+  if (r.layout_no_kf.rows > 0) pack_layout_tensors(r.layout_no_kf, segments_no_kf, positions_no_kf);
   const auto step_video = stack(r.step_noise_video), step_audio = stack(r.step_noise_audio);
   const Shape video = video_shape(r), audio = audio_shape(r);
   const std::int64_t count = std::int64_t(r.step_noise_video.size());
